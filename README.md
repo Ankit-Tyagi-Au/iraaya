@@ -20,6 +20,16 @@ in any language.
 - Home: today's sales vs a usual day, a big "What would you like to know?" voice card,
   things to know (worked out from your data) and a monthly target with progress
 - 3 simple ways to start: your sales file, a sample, or any other file
+- Record page: add sales or expenses by voice or typing in any language ("kal 3 floor cleaner 450 UPI"),
+  or from a photo of a bill or notebook page; you check every row before it's saved; edit, delete,
+  backup and restore (saved on this device)
+- What to do today: concrete actions from your data, festival and holiday reminders for your
+  country (with how sales changed around them last year), and a spoken daily briefing in your
+  language to play, save as a voice note or send on WhatsApp
+- Expenses, profit and profit margin; ask "Can I afford…?" and iRaaya answers from your profit
+- Family and staff on one device: each person's language and style, switched from Home
+- Message for your staff: type it, iRaaya turns it into a voice message (in your own cloned voice
+  with Premium voice)
 - Upload sales data: CSV or Excel (.xlsx, .xls), or a PDF/Word file with a sales table
 - Any other file (PDF, Word, text, any table) becomes a short summary, checked key numbers
   (with page and sentence) and charts of its tables
@@ -113,5 +123,6 @@ after a few weeks without visits.)
    ```
 
 ## Tests
-Run `python tests/test_app_v1.py`, `python tests/test_app_v1b.py` and `python tests/test_summary.py`
+Run `python tests/test_app_v1.py`, `python tests/test_app_v1b.py`, `python tests/test_summary.py`
+and `python tests/test_records.py`
 (they need GROQ_API_KEY in .env, as some checks ask the AI).

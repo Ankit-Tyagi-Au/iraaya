@@ -60,12 +60,19 @@ from insights import (
     ask_document,
     document_glance,
     explain_chart,
+    parse_entries,
+    read_sales_photo,
+    translate,
     summarise_period,
     ask_iraaya,
     generate_insights,
     generate_whatsapp_summary,
 )
 from languages import LANGUAGES
+from advisor import COUNTRIES, briefing_text, country_for_currency, today_actions, upcoming_festivals
+from records import (
+    EXPENSE_CATEGORIES, clean_expenses, clean_sales, combine, expenses_between, expenses_frame, profit_context,
+)
 from metrics import (
     BUSINESS_PERIODS, FILTER_COLUMNS, apply_filters, breakdown, by_weekday, card_numbers, day_snapshot,
     fair_previous, growth_by, home_insights, more_cards, period_range, previous_period, previous_range,
@@ -268,12 +275,13 @@ div[data-testid="stChatMessage"]:has(div[data-testid="stChatMessageAvatarUser"])
     overflow: visible;
   }
   .st-key-main_tab [role="tab"] { flex: 1; justify-content: center; padding: 6px 2px; color: var(--muted); background: transparent !important; }
-  .st-key-main_tab [role="tab"] p { font-size: 10px !important; line-height: 1.15; text-align: center;
-    white-space: normal; font-weight: 700; }
+  .st-key-main_tab [role="tab"] p { font-size: 9.5px !important; line-height: 1.15; text-align: center;
+    white-space: normal; word-break: normal; overflow-wrap: normal; letter-spacing: -.2px; font-weight: 700; }
+  .st-key-main_tab [role="tab"] { min-width: 0; padding: 6px 0 !important; }
   .st-key-main_tab [role="tab"] p span[role="img"] { display: block !important; margin: 0 auto 2px;
     font-size: 24px !important; line-height: 1; vertical-align: top !important; }
   .st-key-main_tab [role="tab"][aria-selected="true"] { color: var(--acc-text); }
-  .st-key-main_tab [role="tab"]:nth-child(3) p span[role="img"] {
+  .st-key-main_tab [role="tab"]:nth-child(4) p span[role="img"] {
     background: var(--acc); color: var(--on-acc); border-radius: 50%; width: 46px; height: 46px; display: flex !important;
     align-items: center; justify-content: center; margin: -24px auto 2px; box-shadow: 0 0 0 5px var(--card); }
   [data-testid="stMainBlockContainer"] { padding-bottom: 96px; }
@@ -311,6 +319,11 @@ DEFAULTS = {
     "doc_kind": None,        # "document" or "table" (a spreadsheet that isn't sales data)
     "doc_glance": None,      # AI summary + checked key numbers
     "period_summaries": {},  # written summaries per period
+    # Recorded in iRaaya (by voice, typing or photo) — kept on this device
+    "entries": [],           # sales
+    "expenses": [],
+    "profiles": [],          # family / staff on this device: {"name", "lang", "style"}
+    "pending": None,         # rows waiting for the owner to check: {"kind", "rows", "note"}
 }
 # Settings (widget keys) — remembered on this device
 SETTING_DEFAULTS = {
@@ -324,6 +337,7 @@ SETTING_DEFAULTS = {
     "date_order": "Day/Month (most of the world)",
     "company": "",
     "target": 0.0,           # monthly sales target (0 = none)
+    "country": "",           # for festivals ("" = work it out from the currency)
 }
 DATE_ORDERS = {"Day/Month (most of the world)": "day-first", "Month/Day (USA)": "month-first"}
 
@@ -468,7 +482,7 @@ def load_sample(keep_history: bool = False):
 
 
 def is_document() -> bool:
-    return st.session_state.df is None and bool(st.session_state.doc_text)
+    return st.session_state.df is None and bool(st.session_state.doc_text) and not st.session_state.entries
 
 
 # ---------- Remember work on this device ----------
@@ -506,7 +520,8 @@ def apply_restore(rec: dict):
         history.append(m)
     st.session_state.chat_history = history
     extras = rec.get("extras") or {}
-    for key in ("insights", "whatsapp", "cloned_voice_id", "cloned_voice_name", "period_summaries"):
+    for key in ("insights", "whatsapp", "cloned_voice_id", "cloned_voice_name", "period_summaries",
+                "entries", "expenses", "profiles"):
         if key in extras:
             st.session_state[key] = extras[key]
     for key, value in (extras.get("filters") or {}).items():
@@ -546,6 +561,8 @@ def snapshot_parts() -> dict:
             "cloned_voice_name": st.session_state.cloned_voice_name,
             "filters": filters, "main_tab": st.session_state.get("main_tab"),
             "period_summaries": st.session_state.period_summaries,
+            "entries": st.session_state.entries, "expenses": st.session_state.expenses,
+            "profiles": st.session_state.profiles,
         },
     }
 
@@ -603,10 +620,11 @@ SCORE_HELP = ("The iRaaya Score (0–100) starts at 50. It goes up when sales ar
 
 
 # ---------- Navigation ----------
-TAB_LABELS = [":material/home: Home", ":material/bar_chart: My business", ":material/mic: Ask iRaaya",
+TAB_LABELS = [":material/home: Home", ":material/bar_chart: My business", ":material/edit_note: Record",
+              ":material/mic: Ask iRaaya",
               ":material/calendar_month: Summary", ":material/lightbulb: Tips & reports",
               ":material/settings: Settings"]
-HOME, BUSINESS, ASK, SUMMARY, TIPS, SETTINGS = TAB_LABELS
+HOME, BUSINESS, RECORD, ASK, SUMMARY, TIPS, SETTINGS = TAB_LABELS
 
 
 def go(label: str):
@@ -635,12 +653,16 @@ if is_document():
 # ---------- Data ----------
 # Ask iRaaya, Summary and Tips always use the whole file; the period and
 # filters on the My business page only change that page.
-FULL_DF = st.session_state.df
+FULL_DF = combine(st.session_state.df, st.session_state.entries)
+EXPENSES = st.session_state.expenses
 df = FULL_DF
 filter_tags, choices = [], {}
 date_start = date_end = None
 if FULL_DF is not None:
-    st.sidebar.success(f"Loaded: {st.session_state.data_name} ({len(FULL_DF):,} rows)")
+    n_rec = len(st.session_state.entries)
+    st.sidebar.success((f"Loaded: {st.session_state.data_name} ({len(st.session_state.df):,} rows)"
+                        if st.session_state.df is not None else "Your recorded sales")
+                       + (f" + {n_rec:,} recorded in iRaaya" if n_rec else ""))
     for w in st.session_state.warnings:
         st.sidebar.warning(w)
     date_start, date_end = FULL_DF.Date.min().date(), FULL_DF.Date.max().date()
@@ -844,7 +866,8 @@ st.sidebar.caption(
     "in this browser on this device, so a refresh doesn't lose it — use **Start fresh** "
     "on a shared device. Cloned voices are private to the person who made them."
 )
-if st.session_state.df is not None or is_document() or st.session_state.chat_history:
+if (st.session_state.df is not None or is_document() or st.session_state.chat_history
+        or st.session_state.entries or st.session_state.expenses):
     if st.sidebar.button("🧹 Start fresh (forget my data now)", width="stretch"):
         st.session_state.forget_pending = True
         st.rerun()
@@ -867,6 +890,10 @@ def data_context(question: str = "") -> str:
     if FILTERED:
         lines.append("FILTERS ACTIVE (the data below covers only): " + "; ".join(filter_tags))
     ctx = "\n".join(lines) + "\n" + A["context"]
+    if st.session_state.entries:
+        ctx += f"\nNOTE: {len(st.session_state.entries)} of these sales were recorded by the owner in iRaaya.\n"
+    if EXPENSES:
+        ctx += "\n" + profit_context(FULL_DF, EXPENSES) + "\n"
     if question:
         rows = find_relevant_rows(df, question)
         if rows:
@@ -895,7 +922,7 @@ if st.session_state.get("main_tab", HOME) == HOME:
     # Home has its own big buttons, so the tab bar is hidden there
     st.markdown('<style>.st-key-main_tab [role="tablist"] { display: none; } '
                 '.st-key-main_tab [role="tabpanel"] { padding-top: 0; }</style>', unsafe_allow_html=True)
-home_tab, tab1, tab2, sum_tab, tab3, tab4 = st.tabs(TAB_LABELS, key="main_tab", on_change="rerun")
+home_tab, tab1, rec_tab, tab2, sum_tab, tab3, tab4 = st.tabs(TAB_LABELS, key="main_tab", on_change="rerun")
 
 
 ANY_TYPES = ["csv", "xlsx", "xls", "pdf", "docx", "txt"]
@@ -952,6 +979,8 @@ def start_options():
         st.caption("A PDF or Word document, a price list, stock sheet, report or notes. "
                    "iRaaya shows it visually and answers questions about it.")
         handle_upload(st.file_uploader("Choose any file", type=ANY_TYPES, key="up_any"))
+    st.button("No file? Record your sales by hand, by voice or with a photo", icon=":material/edit_note:",
+              on_click=go, args=(RECORD,), key="start_record", type="tertiary")
     with st.expander("❓ Where do I find my file?"):
         st.markdown(
             "- **On WhatsApp:** open the chat with the file → tap the file → **Share** → "
@@ -979,10 +1008,24 @@ def set_target():
     st.session_state.target = float(st.session_state.get("target_entry") or 0)
 
 
+def switch_person():
+    """'Who's using?' callback: use that person's language and answer style."""
+    person = next((p for p in st.session_state.profiles if p["name"] == st.session_state.get("who")), None)
+    if person:
+        st.session_state.lang = person["lang"]
+        st.session_state.style = person["style"]
+
+
 def top_bar():
     with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute",
                       key="topbar"):
         st.markdown(f'<div class="brand">{LOGO_SVG}iRaaya</div>', unsafe_allow_html=True, width="content")
+        if st.session_state.profiles:
+            names = [p["name"] for p in st.session_state.profiles]
+            if st.session_state.get("who") not in names:
+                st.session_state.who = None
+            st.selectbox("Who's using iRaaya?", names, key="who", index=None, placeholder="👤 Who's using?",
+                         on_change=switch_person, label_visibility="collapsed", width=190)
         st.button("Settings", icon=":material/settings:", key="home_settings", on_click=go, args=(SETTINGS,),
                   type="tertiary")
 
@@ -998,7 +1041,7 @@ def snapshot():
     """Top of Home: the most useful number first, instead of a greeting."""
     who = COMPANY or "Your business"
     today = user_now().date()
-    name = escape_html(st.session_state.data_name or "")
+    name = escape_html(st.session_state.data_name or "Sales recorded in iRaaya")
     if FULL_DF is None:
         kind = "table" if st.session_state.doc_kind == "table" else "document"
         pages = st.session_state.doc_pages
@@ -1036,6 +1079,56 @@ def things_to_know():
     else:
         items = "<li><b class=\"tip\">💡</b>Add a file with at least 2 weeks of daily sales to see what's changing.</li>"
     st.markdown(f'<div class="panel"><h4>Things to know</h4><ul>{items}</ul></div>', unsafe_allow_html=True)
+
+
+def effective_country() -> str:
+    return st.session_state.country or country_for_currency(st.session_state.currency)
+
+
+def today_panel():
+    """What to do today, plus the spoken briefing."""
+    today = user_now().date()
+    facts = home_insights(FULL_DF, money, ALL)
+    fests = upcoming_festivals(effective_country(), today, FULL_DF)
+    target = float(st.session_state.target or 0)
+    prog = target_progress(FULL_DF, target, today) if target else None
+    month_start = today.replace(day=1)
+    actions = today_actions(FULL_DF, today, money, facts, fests, prog,
+                            expenses_between(EXPENSES, month_start, today), ALL)
+    if not actions:
+        actions = ["No urgent jobs today. Ask iRaaya anything, or record today's sales as they happen."]
+    items = "".join(f"<li><b class=\"tip\">✓</b>{escape_html(a)}</li>" for a in actions)
+    st.markdown(f'<div class="panel"><h4>What to do today</h4><ul>{items}</ul></div>', unsafe_allow_html=True)
+    if effective_country() == "Not set":
+        st.caption("🎉 Choose your country in ⚙️ Settings to get festival and holiday reminders.")
+
+    key = (str(today), selected_language, len(st.session_state.entries), st.session_state.data_key)
+    brief = st.session_state.get("_briefing")
+    with st.container(horizontal=True, key="brief_row"):
+        if st.button("Play today's briefing", icon=":material/campaign:", type="primary"):
+            text = briefing_text(COMPANY, day_snapshot(FULL_DF, today), money, facts, actions)
+            try:
+                with st.spinner("iRaaya is preparing your briefing…"):
+                    text = translate(text, selected_language, GROQ_KEY) if GROQ_KEY else text
+            except Exception:
+                pass                    # fall back to English rather than no briefing
+            brief = {"key": key, "text": text, "audio": speak(text)}
+            st.session_state._briefing = brief
+    if brief and brief.get("key") == key:
+        if brief["audio"]:
+            st.audio(brief["audio"], format="audio/mp3", autoplay=True)
+        with st.expander("Read or share the briefing"):
+            st.markdown(brief["text"])
+            c1, c2, c3 = st.columns(3)
+            if brief["audio"]:
+                c1.download_button("Save voice note", brief["audio"], f"iraaya_briefing_{today}.mp3",
+                                   "audio/mpeg", icon=":material/download:", width="stretch")
+            with c2:
+                copy_button(brief["text"], key="copy_brief", label="📋 Copy")
+            c3.link_button("Send on WhatsApp", "https://wa.me/?text=" + quote(brief["text"]),
+                           icon=":material/send:", width="stretch")
+            st.caption("To send it as a voice note: tap **Save voice note**, then attach the saved file "
+                       "in WhatsApp. (Sending it automatically every morning needs the WhatsApp upgrade.)")
 
 
 def target_panel():
@@ -1077,7 +1170,7 @@ def new_file_box():
 
 def home():
     top_bar()
-    if st.session_state.data_key is None:
+    if st.session_state.data_key is None and FULL_DF is None:
         questions = "".join(f"<span>“{escape_html(q)}”</span>" for q in TRY_ASKING)
         st.markdown(
             f'<div class="welcome">{LOGO_SVG}<h1>iRaaya</h1><p class="tagline">Your business voice</p>'
@@ -1106,13 +1199,16 @@ def home():
                  '<div class="tile"><div class="ico">📅</div><div><div class="t">Summary</div>'
                  '<div class="d">Today, this week, this month</div></div></div>')
     with st.container(key="slim"):
-        s1, s2, s3 = st.columns(3)
+        s0, s1, s2, s3 = st.columns(4)
+        s0.button("Record a sale", icon=":material/edit_note:", width="stretch", on_click=go, args=(RECORD,),
+                  key="slim_record")
         s1.button("Tips & reports", icon=":material/lightbulb:", width="stretch", on_click=go, args=(TIPS,), key="slim_tips")
         s2.button("Settings", icon=":material/settings:", width="stretch", on_click=go, args=(SETTINGS,), key="slim_settings")
         if s3.button("New file", icon=":material/upload_file:", width="stretch", key="slim_new"):
             st.session_state.show_new_file = True
     new_file_box()
     if not doc:
+        today_panel()
         p1, p2 = st.columns(2)
         with p1:
             things_to_know()
@@ -1280,7 +1376,8 @@ def clear_biz_filters():
 def biz_controls():
     """Period buttons and filter chips at the top of My business.
     Returns (start, end, choices, label)."""
-    min_d, max_d = FULL_DF.Date.min().date(), FULL_DF.Date.max().date()
+    min_d = FULL_DF.Date.min().date()
+    max_d = max([FULL_DF.Date.max().date()] + [pd.Timestamp(r["date"]).date() for r in EXPENSES])
     if st.session_state.get("biz_period") not in BUSINESS_PERIODS:
         st.session_state.biz_period = "Last 30 days"
     period = st.segmented_control("Time period", BUSINESS_PERIODS, key="biz_period", persist_state="session",
@@ -1294,7 +1391,8 @@ def biz_controls():
                                persist_state="session")
         chosen = (picked if isinstance(picked, (list, tuple)) and len(picked) == 2
                   else (picked[0], picked[0]) if isinstance(picked, (list, tuple)) else (picked, picked))
-    start, end = period_range(FULL_DF, period, chosen)
+    latest_cost = max((r["date"] for r in EXPENSES), default=None)
+    start, end = period_range(FULL_DF, period, chosen, latest=latest_cost)
 
     picks = {}
     with st.container(horizontal=True, key="biz_filters"):
@@ -1453,6 +1551,26 @@ def business_page():
         r2[3].metric("👥 Main customers", more["customer"][0], f"{more['customer'][1]:.0f}% of sales",
                      delta_color="off", delta_arrow="off")
 
+    if EXPENSES:
+        spent = expenses_between(EXPENSES, start, end)
+        spent_before = expenses_between(EXPENSES, ps, pe) if not prev.empty else None
+        profit = c["total"] - spent
+        profit_before = (prev.Total_Revenue.sum() - spent_before) if spent_before is not None else None
+        r3 = st.columns(4)
+        r3[0].metric("💸 Expenses", money(spent),
+                     metric_delta(((spent - spent_before) / spent_before * 100) if spent_before else None),
+                     delta_color="inverse", help="Costs you recorded in ✍️ Record for this period.")
+        r3[1].metric("📈 Profit", money(profit),
+                     metric_delta(((profit - profit_before) / abs(profit_before) * 100) if profit_before else None),
+                     help="Sales − recorded expenses. Only as complete as the expenses you've added.")
+        r3[2].metric("🎯 Profit margin", f"{profit / c['total'] * 100:.0f}%" if c["total"] else "—",
+                     help="Profit as a share of sales.")
+        top = expenses_frame(EXPENSES)
+        top = top[(top.Date >= pd.Timestamp(start)) & (top.Date < pd.Timestamp(end) + pd.Timedelta(days=1))]
+        if not top.empty:
+            cat = top.groupby("Category").Amount.sum()
+            r3[3].metric("🧾 Biggest cost", cat.idxmax(), money(cat.max()), delta_color="off", delta_arrow="off")
+
     span = (end - start).days
     anomalies = analyse(now)["anomalies"] if span > 62 else []
     if span > 62:
@@ -1501,6 +1619,216 @@ if tab1.open:
             start_options()
         else:
             business_page()
+
+# ---------- Record: sales and expenses typed, spoken or photographed ----------
+SALE_EDIT = ["date", "product", "quantity", "amount", "payment", "place", "customer"]
+EXP_EDIT = ["date", "category", "amount", "note"]
+
+
+def known_products() -> list:
+    if FULL_DF is None:
+        return []
+    return sorted(p for p in FULL_DF.Product.dropna().astype(str).unique() if p != ALL)
+
+
+def sale_columns():
+    money_label = f"Amount{f' ({SYM})' if SYM else ''}"
+    return {
+        "date": st.column_config.DateColumn("Date", format="DD MMM YYYY", required=True),
+        "product": st.column_config.TextColumn("Product", required=True),
+        "quantity": st.column_config.NumberColumn("Qty", min_value=0, format="%g"),
+        "amount": st.column_config.NumberColumn(money_label, min_value=0, required=True, format="localized"),
+        "payment": st.column_config.SelectboxColumn("Payment", options=["Cash", "UPI", "Card", "Credit",
+                                                                         "Bank transfer", "Not given"]),
+        "place": st.column_config.TextColumn("Place / branch"),
+        "customer": st.column_config.TextColumn("Customer"),
+    }
+
+
+def exp_columns():
+    return {
+        "date": st.column_config.DateColumn("Date", format="DD MMM YYYY", required=True),
+        "category": st.column_config.SelectboxColumn("Type", options=EXPENSE_CATEGORIES, required=True),
+        "amount": st.column_config.NumberColumn(f"Amount{f' ({SYM})' if SYM else ''}", min_value=0,
+                                                required=True, format="localized"),
+        "note": st.column_config.TextColumn("Note"),
+    }
+
+
+def as_table(rows: list, cols: list) -> pd.DataFrame:
+    t = pd.DataFrame(rows or [], columns=["id"] + cols)
+    t["date"] = pd.to_datetime(t["date"], errors="coerce").dt.date
+    return t
+
+
+def rows_from_editor(table: pd.DataFrame) -> list:
+    rows = table.astype(object).where(table.notna(), None).to_dict("records")
+    for r in rows:
+        if r.get("date") is not None:
+            r["date"] = str(r["date"])[:10]
+    return rows
+
+
+def understand(text: str, kind: str, source: str):
+    """Words (typed or spoken) -> rows for the owner to check."""
+    today = user_now().date()
+    with st.spinner("iRaaya is reading it…"):
+        rows = parse_entries(text, known_products(), str(today), GROQ_KEY, "expenses" if kind == "Expenses" else "sales")
+    rows = (clean_expenses(rows, today) if kind == "Expenses" else clean_sales(rows, today, source))
+    if rows:
+        st.session_state.pending = {"kind": kind, "rows": rows, "note": f"From: “{text}”"}
+    else:
+        st.warning("iRaaya didn't find an amount in that. Try e.g. “Sold 3 Floor Cleaner for 450, UPI”.")
+
+
+def record_page():
+    st.subheader("✍️ Record sales and expenses")
+    st.caption("Say it, type it, or take a photo — iRaaya fills it in and you check it before saving. "
+               "Everything you add joins your file in every card, chart and answer. "
+               "🔒 Saved only on this device: download a backup now and then (bottom of this page).")
+    st.session_state.setdefault("rec_kind", "Sales")
+    kind = st.segmented_control("What are you adding?", ["Sales", "Expenses"], key="rec_kind",
+                                label_visibility="collapsed") or "Sales"
+    n = st.session_state.setdefault("rec_n", 0)
+    today = user_now().date()
+
+    if not GROQ_KEY:
+        st.info("Speaking, typing in your own words and photos need the AI key. You can still add rows by hand below.")
+    else:
+        example = ("“Sold 3 Floor Cleaner for 450, UPI, and 2 Dishwash at 90 each, cash”" if kind == "Sales"
+                   else "“Paid rent 15,000 and electricity 2,300 yesterday”")
+        c1, c2 = st.columns([3, 2])
+        with c1:
+            text = st.text_input(f"Type it in your own words, in any language", key=f"rec_text_{n}",
+                                 placeholder=example.strip("“”"))
+            if st.button("Fill it in", icon=":material/auto_awesome:", type="primary", key="rec_parse") and text.strip():
+                try:
+                    understand(text.strip(), kind, "typed")
+                except Exception as e:
+                    show_error(e)
+        with c2:
+            spoken = st.audio_input("…or say it", key=f"rec_voice_{n}")
+            if spoken is not None and st.session_state.get("_rec_heard") != (n, spoken.size):
+                st.session_state._rec_heard = (n, spoken.size)
+                with st.spinner("Listening…"):
+                    heard = transcribe_audio_file(
+                        spoken.getvalue(), GROQ_KEY, language=LANGUAGES[selected_language]["gtts_code"].split("-")[0],
+                        filename="entry.wav", vocabulary=", ".join(known_products())[:400] or None)
+                if heard:
+                    try:
+                        understand(heard, kind, "voice")
+                    except Exception as e:
+                        show_error(e)
+                else:
+                    st.warning("I didn't catch that. Try again, a little closer to the mic.")
+        if kind == "Sales":
+            photo = st.file_uploader("📷 …or a photo of a bill or notebook page", type=["jpg", "jpeg", "png", "webp"],
+                                     key=f"rec_photo_{n}",
+                                     help="On a phone this opens the camera. Clear, flat, well-lit photos read best.")
+            if photo is not None and st.button("Read the photo", icon=":material/document_scanner:", key="rec_read"):
+                try:
+                    with st.spinner("iRaaya is reading your photo… (this can take 20–30 seconds)"):
+                        found = read_sales_photo(photo.getvalue(), photo.type or "image/jpeg", known_products(),
+                                                 str(today), GROQ_KEY)
+                    rows = clean_sales(found["rows"], today, "photo")
+                    if rows:
+                        note = "From your photo. Check every number against the page before saving."
+                        if found["unclear"]:
+                            note += f" iRaaya says: {found['unclear']}"
+                        st.session_state.pending = {"kind": "Sales", "rows": rows, "note": note}
+                    else:
+                        st.warning("iRaaya couldn't find any sales in this photo. Try a clearer, closer photo.")
+                except Exception as e:
+                    show_error(e)
+    if st.button("Add rows by hand", icon=":material/add:", key="rec_manual"):
+        blank = ({"id": None, "date": str(today), "product": "", "quantity": None, "amount": None, "payment": "",
+                  "place": "", "customer": ""} if kind == "Sales"
+                 else {"id": None, "date": str(today), "category": "Other", "amount": None, "note": ""})
+        st.session_state.pending = {"kind": kind, "rows": [blank], "note": "Fill in the row. Use the + under the table for more."}
+
+    pending = st.session_state.pending
+    if pending:
+        with st.container(border=True, key="pending_box"):
+            st.markdown(f"**✅ Check before saving** — {len(pending['rows'])} "
+                        f"{'sale' if pending['kind'] == 'Sales' else 'expense'}{'s' if len(pending['rows']) != 1 else ''}")
+            st.caption(pending["note"] + " Tap any cell to fix it.")
+            cols = SALE_EDIT if pending["kind"] == "Sales" else EXP_EDIT
+            edited = st.data_editor(as_table(pending["rows"], cols), key=f"pending_editor_{n}", num_rows="dynamic",
+                                    hide_index=True, width="stretch", column_order=cols,
+                                    column_config=sale_columns() if pending["kind"] == "Sales" else exp_columns())
+            b1, b2 = st.columns(2)
+            if b1.button("Save", icon=":material/check:", type="primary", width="stretch", key="pending_save"):
+                rows = rows_from_editor(edited)
+                if pending["kind"] == "Sales":
+                    good = clean_sales(rows, today, pending["rows"][0].get("source", "typed") if pending["rows"] else "typed")
+                    st.session_state.entries = st.session_state.entries + good
+                else:
+                    good = clean_expenses(rows, today)
+                    st.session_state.expenses = st.session_state.expenses + good
+                st.session_state.pending = None
+                st.session_state.rec_n = n + 1
+                st.toast(f"Saved {len(good)} {'sale' if pending['kind'] == 'Sales' else 'expense'}"
+                         f"{'s' if len(good) != 1 else ''}" if good else "Nothing saved — every row needs an amount.")
+                st.rerun()
+            if b2.button("Discard", icon=":material/close:", width="stretch", key="pending_discard"):
+                st.session_state.pending = None
+                st.session_state.rec_n = n + 1
+                st.rerun()
+
+    st.divider()
+    if kind == "Sales":
+        items, cols, label = st.session_state.entries, SALE_EDIT, "sales"
+    else:
+        items, cols, label = st.session_state.expenses, EXP_EDIT, "expenses"
+    total = sum(float(r["amount"]) for r in items)
+    st.markdown(f"#### Your recorded {label}")
+    if not items:
+        st.caption(f"Nothing recorded yet. Your {label} will show here, newest first.")
+    else:
+        st.caption(f"**{len(items):,}** {label} · total **{money(total)}**. Tap a cell to correct it, "
+                   "or tick a row and press 🗑 to delete it, then **Save changes**.")
+        ordered = sorted(items, key=lambda r: r["date"], reverse=True)
+        edited = st.data_editor(as_table(ordered, cols), key=f"{label}_editor_{n}", num_rows="dynamic",
+                                hide_index=True, width="stretch", column_order=cols, height=min(420, 38 * (len(items) + 2)),
+                                column_config=sale_columns() if kind == "Sales" else exp_columns())
+        if st.button("Save changes", icon=":material/save:", key=f"save_{label}"):
+            rows = rows_from_editor(edited)
+            if kind == "Sales":
+                src = {r["id"]: r.get("source", "typed") for r in items}
+                st.session_state.entries = [dict(r, source=src.get(r["id"], "typed"))
+                                            for r in clean_sales(rows, today, "typed")]
+            else:
+                st.session_state.expenses = clean_expenses(rows, today)
+            st.session_state.rec_n = n + 1
+            st.toast("Changes saved")
+            st.rerun()
+
+    with st.expander("💾 Backup and restore"):
+        st.caption("Your recorded sales and expenses live only in this browser. Download a backup file "
+                   "regularly; you can load it on another phone or computer.")
+        backup = json.dumps({"app": "iRaaya", "saved": str(user_now()), "entries": st.session_state.entries,
+                             "expenses": st.session_state.expenses}, indent=1)
+        st.download_button("Download backup", backup.encode(), f"iraaya_backup_{today}.json", "application/json",
+                           icon=":material/download:")
+        up = st.file_uploader("Load a backup file", type=["json"], key=f"restore_{n}")
+        if up is not None and st.button("Add the records from this backup", key="do_restore"):
+            try:
+                data = json.loads(up.getvalue())
+                have = {r["id"] for r in st.session_state.entries} | {r["id"] for r in st.session_state.expenses}
+                new_s = [r for r in clean_sales(data.get("entries"), today, "backup") if r["id"] not in have]
+                new_e = [r for r in clean_expenses(data.get("expenses"), today) if r["id"] not in have]
+                st.session_state.entries += new_s
+                st.session_state.expenses += new_e
+                st.session_state.rec_n = n + 1
+                st.toast(f"Added {len(new_s)} sales and {len(new_e)} expenses (duplicates skipped)")
+                st.rerun()
+            except Exception:
+                st.error("That doesn't look like an iRaaya backup file.")
+
+
+if rec_tab.open:
+    with rec_tab:
+        record_page()
 
 # ---------- Tab 2: Ask iRaaya ----------
 DOC_QUICK_QUESTIONS = {
@@ -1598,7 +1926,7 @@ def message_bubble(msg: dict, autoplay: bool = False):
 
 if tab2.open:
     with tab2:
-        if st.session_state.df is None and not is_document():
+        if FULL_DF is None and not is_document():
             st.info("Upload data or a document first to ask iRaaya questions! "
                     "Or try the sample data from the 📊 Dashboard tab.")
         elif A is None and not is_document():
@@ -1922,6 +2250,22 @@ if tab3.open:
                 st.write(f"• {factor}")
 
             st.divider()
+            st.subheader("📣 Message for your staff")
+            st.caption("Type a reminder or today's target, and iRaaya turns it into a voice message to "
+                       "play in the shop or send on WhatsApp. With Premium voice and your own cloned voice "
+                       "(⚙️ Settings), it speaks in your voice.")
+            staff_msg = st.text_area("Message", key="staff_msg", height=90,
+                                     placeholder="Good morning team. Today's target is 20,000. "
+                                                 "Please keep the Floor Cleaner shelf full.")
+            if st.button("Make voice message", icon=":material/record_voice_over:") and staff_msg.strip():
+                with st.spinner("Recording…"):
+                    st.session_state._staff_audio = speak(staff_msg.strip())
+            if st.session_state.get("_staff_audio"):
+                st.audio(st.session_state._staff_audio, format="audio/mp3")
+                st.download_button("Save voice message", st.session_state._staff_audio, "iraaya_staff_message.mp3",
+                                   "audio/mpeg", icon=":material/download:")
+
+            st.divider()
             st.subheader("📤 Export")
             col1, col2 = st.columns(2)
             with col1:
@@ -1992,6 +2336,41 @@ if tab4.open:
                         key="target", persist_state="session",
                         help="Shown on the Home screen with how much you still need each day. 0 = no target.")
 
+        st.subheader("🎉 Festivals and holidays")
+        options = ["Auto (from my currency)"] + [c for c in COUNTRIES if c != "Not set"]
+        auto = country_for_currency(st.session_state.currency)
+        if st.session_state.get("country_pick") not in options:
+            st.session_state.country_pick = (st.session_state.country if st.session_state.country in options
+                                             else options[0])
+        st.selectbox("My country", options, key="country_pick",
+                     help="iRaaya reminds you of public holidays and festivals coming up, and how your sales "
+                          "changed around them last year.")
+        picked = st.session_state.country_pick
+        st.session_state.country = "" if picked.startswith("Auto") else picked
+        if picked.startswith("Auto"):
+            st.caption(f"Using: **{auto}**" if auto != "Not set" else
+                       "Choose a currency above, or pick your country here, to get festival reminders.")
+
+        st.subheader("👨‍👩‍👧 Family and staff on this device")
+        st.caption("Add the people who use iRaaya on this phone or computer. On the Home screen, tap "
+                   "**Who's using?** and iRaaya switches to that person's language and style. "
+                   "(Separate logins for each person come with the online upgrade.)")
+        for i, p in enumerate(st.session_state.profiles):
+            c1, c2 = st.columns([5, 1], vertical_alignment="center")
+            c1.markdown(f"**{escape_html(p['name'])}** · {p['lang']} · {p['style']}")
+            if c2.button("Remove", key=f"rm_person_{i}", type="tertiary"):
+                st.session_state.profiles = [q for j, q in enumerate(st.session_state.profiles) if j != i]
+                st.rerun()
+        with st.form("add_person", clear_on_submit=True, border=True):
+            c1, c2, c3 = st.columns(3)
+            pname = c1.text_input("Name", placeholder="Papa, Devender, Munim ji…")
+            plang = c2.selectbox("Language", list(LANGUAGES.keys()))
+            pstyle = c3.selectbox("Style", ["Simple", "Friendly", "Professional"])
+            if st.form_submit_button("Add person", icon=":material/person_add:") and pname.strip():
+                st.session_state.profiles = st.session_state.profiles + [
+                    {"name": pname.strip()[:30], "lang": plang, "style": pstyle}]
+                st.rerun()
+
         st.subheader("📱 iRaaya on your phone")
         with st.expander("Put iRaaya on your home screen, like an app"):
             st.markdown(
@@ -2046,7 +2425,8 @@ restored = device_storage(save=changed if (ready and changed and not clear) else
                           clear=clear, rev=rev)
 if restored is not None and not ready:
     st.session_state._restore_checked = True
-    fresh = st.session_state.df is None and not is_document() and not st.session_state.chat_history
+    fresh = (st.session_state.df is None and not is_document() and not st.session_state.chat_history
+             and not st.session_state.entries and not st.session_state.expenses)
     if restored and fresh:
         st.session_state._restore = restored
     st.rerun()

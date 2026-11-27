@@ -211,10 +211,13 @@ def target_progress(df: pd.DataFrame, target: float, today) -> dict:
 BUSINESS_PERIODS = ["Last 7 days", "Last 30 days", "Last 90 days", "Last 12 months", "All time", "Choose dates"]
 
 
-def period_range(df: pd.DataFrame, period: str, chosen=None):
+def period_range(df: pd.DataFrame, period: str, chosen=None, latest=None):
     """(start, end) for a period, counted back from the latest day in the
-    file, so a file from last year still shows its own latest month."""
+    file (or `latest`, e.g. a later expense), so a file from last year still
+    shows its own latest month."""
     first, last = df.Date.min().normalize(), df.Date.max().normalize()
+    if latest is not None and pd.Timestamp(latest) > last:
+        last = pd.Timestamp(latest).normalize()
     days = {"Last 7 days": 7, "Last 30 days": 30, "Last 90 days": 90, "Last 12 months": 365}
     if period in days:
         return max(first, last - pd.Timedelta(days=days[period] - 1)), last

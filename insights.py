@@ -1,5 +1,6 @@
 """AI answers, insights and WhatsApp summaries via Groq."""
 
+import base64
 import json
 import os
 
@@ -8,6 +9,9 @@ from groq import Groq
 
 from prompts import (
     get_chart_explain_prompt,
+    get_entry_parse_prompt,
+    get_photo_prompt,
+    get_translate_prompt,
     get_document_prompt,
     get_glance_prompt,
     get_period_summary_prompt,
@@ -232,3 +236,55 @@ def explain_chart(chart_title: str, chart_data: str, currency_note: str, api_key
     """What a chart shows, in a few plain sentences."""
     return _chat(api_key, [{"role": "user", "content": get_chart_explain_prompt(
         chart_title, chart_data, currency_note, language, mode)}], temperature=0.3, max_tokens=350)
+
+
+VISION_MODEL = "qwen/qwen3.8-27b"
+
+
+def _json_rows(raw: str) -> dict:
+    """The JSON object in a model reply (it may be wrapped in ``` or text)."""
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end < start:
+        raise IRaayaError("iRaaya couldn't understand that. Please try again, a bit more clearly.")
+    try:
+        data = json.loads(raw[start:end + 1])
+    except json.JSONDecodeError:
+        raise IRaayaError("iRaaya couldn't understand that. Please try again, a bit more clearly.")
+    return data if isinstance(data, dict) else {"rows": []}
+
+
+def parse_entries(text: str, products: list, today: str, api_key: str, kind: str = "sales") -> list:
+    """Spoken or typed words -> list of sale (or expense) dicts, for the owner to check."""
+    raw = _chat(api_key, [{"role": "user", "content": get_entry_parse_prompt(text, products, today, kind)}],
+                temperature=0, max_tokens=900)
+    rows = _json_rows(raw).get("rows") or []
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def read_sales_photo(image_bytes: bytes, mime: str, products: list, today: str, api_key: str) -> dict:
+    """A photo of a notebook page or bill -> {"rows": [...], "unclear": str}."""
+    if not api_key:
+        raise IRaayaError("Groq API key is missing. Add GROQ_API_KEY to your .env file.")
+    b64 = base64.b64encode(image_bytes).decode()
+    try:
+        response = Groq(api_key=api_key).chat.completions.create(
+            model=VISION_MODEL, temperature=0, max_tokens=2000,
+            messages=[{"role": "user", "content": [
+                {"type": "text", "text": get_photo_prompt(products, today)},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+            ]}],
+        )
+    except groq.RateLimitError:
+        raise IRaayaError("iRaaya is busy right now. Please wait a minute and try again.")
+    except Exception as e:
+        raise IRaayaError(f"iRaaya couldn't read this photo right now ({type(e).__name__}). Please try again.")
+    data = _json_rows(response.choices[0].message.content or "")
+    rows = [r for r in data.get("rows") or [] if isinstance(r, dict)]
+    return {"rows": rows, "unclear": str(data.get("unclear") or "").strip()}
+
+
+def translate(text: str, language: str, api_key: str) -> str:
+    if language == "English":
+        return text
+    return _chat(api_key, [{"role": "user", "content": get_translate_prompt(text, language)}],
+                 temperature=0.2, max_tokens=600)
