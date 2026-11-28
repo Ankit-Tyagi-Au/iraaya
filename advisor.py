@@ -75,16 +75,22 @@ def upcoming_festivals(country: str, today: date, df: pd.DataFrame = None, days:
 
 def today_actions(df: pd.DataFrame, today: date, fmt_money, facts: list, festivals: list,
                   target: dict = None, expenses_month: float = 0.0, all_label: str = "All") -> list:
-    """2-4 concrete things to do today, most useful first."""
+    """2-4 concrete things to do today, most useful first:
+    [{"text": what to do, "why": the numbers it is based on}]."""
     actions = []
     for f in festivals[:2]:
         when = "today" if f["days_left"] == 0 else "tomorrow" if f["days_left"] == 1 else f"in {f['days_left']} days"
         if f["uplift"] is not None and f["uplift"] >= 10:
             extra = f" (most of all {f['top_product']})" if f.get("top_product") and f["top_product"] != all_label else ""
-            actions.append(f"{f['name']} is {when}. The week before it in {f['last_year']}, your sales were "
-                           f"{f['uplift']:.0f}% higher than usual{extra}, so stock up now.")
+            actions.append({"text": f"{f['name']} is {when}. The week before it in {f['last_year']}, your sales were "
+                                    f"{f['uplift']:.0f}% higher than usual{extra}, so stock up now.",
+                            "why": f"Holiday calendar for your country: {f['name']} on {f['date']:%d %b %Y}. Your daily "
+                                   f"sales in the 7 days before {f['name']} {f['last_year']} compared with the 5 weeks "
+                                   f"before that."})
         else:
-            actions.append(f"{f['name']} is {when} ({f['date']:%a %d %b}). Plan your stock and opening hours.")
+            actions.append({"text": f"{f['name']} is {when} ({f['date']:%a %d %b}). Plan your stock and opening hours.",
+                            "why": f"Holiday calendar for your country. Your data doesn't cover {f['name']} in an "
+                                   f"earlier year, so iRaaya can't say yet how it changes your sales."})
     if df is not None and not df.empty:
         daily = df.groupby(df.Date.dt.normalize()).Total_Revenue.sum()
         recent = daily[daily.index > daily.index.max() - pd.Timedelta(weeks=12)]
@@ -93,22 +99,29 @@ def today_actions(df: pd.DataFrame, today: date, fmt_money, facts: list, festiva
         if len(by_day) >= 5 and tomorrow in by_day.index and by_day.idxmax() == tomorrow:
             rows = df[(df.Date > daily.index.max() - pd.Timedelta(weeks=12)) & (df.Date.dt.dayofweek == tomorrow)]
             top = rows.groupby("Product").Total_Revenue.sum().idxmax() if rows.Product.nunique() > 1 else None
-            actions.append(f"Tomorrow is {WEEKDAYS[tomorrow]}, your busiest day"
-                           + (f". Make sure {top} is well stocked." if top and top != all_label else ". Get ready today."))
+            actions.append({"text": f"Tomorrow is {WEEKDAYS[tomorrow]}, your busiest day"
+                                    + (f". Make sure {top} is well stocked." if top and top != all_label else ". Get ready today."),
+                            "why": f"Average sales per day over your last 12 weeks: {WEEKDAYS[tomorrow]} "
+                                   f"{fmt_money(by_day.max())}, the highest of the week"
+                                   + (f"; {top} sells the most on {WEEKDAYS[tomorrow]}s." if top and top != all_label else ".")})
     for f in facts:
         if f["kind"] == "down" and "sales are down" in f["text"]:
             name = f["text"].split(" sales are")[0]
-            actions.append(f"{name} is selling less than last week. Try a small offer or move it to the front.")
+            actions.append({"text": f"{name} is selling less than last week. Try a small offer or move it to the front.",
+                            "why": f"{f['text']}, compared with the 7 days before (from your sales records)."})
             break
     if target and target.get("current") and target.get("per_day"):
-        actions.append(f"To reach your monthly target, aim for about {fmt_money(target['per_day'])} of sales today.")
+        actions.append({"text": f"To reach your monthly target, aim for about {fmt_money(target['per_day'])} of sales today.",
+                        "why": f"Target {fmt_money(target['target'])}; sold so far this month {fmt_money(target['sold'])}; "
+                               f"{target['days_left']} days left."})
     month_sales = 0.0
     if df is not None and not df.empty:
         this_month = df[df.Date.dt.to_period("M") == pd.Timestamp(today).to_period("M")]
         month_sales = float(this_month.Total_Revenue.sum())
     if expenses_month and month_sales and expenses_month > 0.8 * month_sales:
-        actions.append(f"This month's costs ({fmt_money(expenses_month)}) are close to your sales "
-                       f"({fmt_money(month_sales)}). Check your biggest expenses.")
+        actions.append({"text": f"This month's costs ({fmt_money(expenses_month)}) are close to your sales "
+                                f"({fmt_money(month_sales)}). Check your biggest expenses.",
+                        "why": "Expenses you recorded this month compared with this month's sales."})
     return actions[:4]
 
 
@@ -123,6 +136,6 @@ def briefing_text(company: str, snap: dict, fmt_money, facts: list, actions: lis
         parts.append(line + ".")
     parts += [f["text"].rstrip(".") + "." for f in facts[:2]]
     if actions:
-        parts.append("Today: " + " ".join(actions[:2]))
+        parts.append("Today: " + " ".join(a["text"] if isinstance(a, dict) else a for a in actions[:2]))
     parts.append("Have a good day.")
     return " ".join(parts)

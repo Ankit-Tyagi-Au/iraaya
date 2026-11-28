@@ -76,7 +76,7 @@ from records import (
 from metrics import (
     BUSINESS_PERIODS, FILTER_COLUMNS, apply_filters, breakdown, by_weekday, card_numbers, day_snapshot,
     fair_previous, growth_by, home_insights, more_cards, period_range, previous_period, previous_range,
-    target_progress,
+    target_progress, time_window, why_analysis,
 )
 from pdf_report import conversation_text, generate_conversation_pdf, generate_pdf
 from recorder import voice_recorder
@@ -915,10 +915,37 @@ def data_context(question: str = "") -> str:
     if EXPENSES:
         ctx += "\n" + profit_context(FULL_DF, EXPENSES) + "\n"
     if question:
+        why = why_block(question)
+        if why:
+            ctx += f"\nANALYSIS FOR THIS QUESTION (use these exact figures):\n{why}\n"
         rows = find_relevant_rows(df, question)
         if rows:
             ctx += f"\n{rows}\n"
     return ctx
+
+
+def why_block(question: str) -> str:
+    """For questions about a day/week/month or "why": that period compared
+    with what's usual, and the products and places that made the difference."""
+    if FULL_DF is None or FULL_DF.empty:
+        return ""
+    window = time_window(question, user_now().date(), FULL_DF)
+    return why_analysis(FULL_DF, window, money, ALL) if window else ""
+
+
+def basis_for(question: str) -> str:
+    """What an answer was based on, shown under it ("How iRaaya worked this out")."""
+    why = why_block(question)
+    if why:
+        return why
+    lines = [f"Based on all {len(FULL_DF):,} sales in your data, "
+             f"{FULL_DF.Date.min():%d %b %Y} – {FULL_DF.Date.max():%d %b %Y}."]
+    rows = find_relevant_rows(df, question)
+    if rows:
+        lines.append(rows.split("\n", 1)[0].strip().rstrip(":"))
+    if EXPENSES:
+        lines.append(f"Also used: {len(EXPENSES)} expenses you recorded.")
+    return "\n".join(lines)
 
 
 def show_filter_tags(where: str):
@@ -1116,9 +1143,17 @@ def today_panel():
     actions = today_actions(FULL_DF, today, money, facts, fests, prog,
                             expenses_between(EXPENSES, month_start, today), ALL)
     if not actions:
-        actions = ["No urgent jobs today. Ask iRaaya anything, or record today's sales as they happen."]
-    items = "".join(f"<li><b class=\"tip\">✓</b>{escape_html(a)}</li>" for a in actions)
+        actions = [{"text": "No urgent jobs today. Ask iRaaya anything, or record today's sales as they happen.",
+                    "why": ""}]
+    items = "".join(f"<li><b class=\"tip\">✓</b>{escape_html(a['text'])}</li>" for a in actions)
     st.markdown(f'<div class="panel"><h4>What to do today</h4><ul>{items}</ul></div>', unsafe_allow_html=True)
+    reasons = [a for a in actions if a.get("why")]
+    if reasons:
+        with st.expander("Why these? How iRaaya worked them out"):
+            for a in reasons:
+                st.markdown(f"- **{escape_html(a['text'])}**  \n  {escape_html(a['why'])}")
+            st.caption("iRaaya only uses your own records and the holiday calendar. It can't see stock, weather "
+                       "or prices unless you record them.")
     if effective_country() == "Not set":
         st.caption("🎉 Choose your country in ⚙️ Settings to get festival and holiday reminders.")
 
@@ -1972,12 +2007,15 @@ def answer_question(question: str, asked_by_voice: bool = False) -> bool:
                 language=selected_language, mode=selected_mode,
                 api_key=GROQ_KEY, chat_history=history,
             )
+            basis = (f"From your document “{st.session_state.doc_name}”. Ask about a page "
+                     "(“what's on page 3?”) to check the source.")
         else:
             answer = ask_iraaya(
                 question=question, data_context=data_context(question),
                 language=selected_language, mode=selected_mode,
                 api_key=GROQ_KEY, chat_history=history,
             )
+            basis = basis_for(question)
     except Exception as e:
         show_error(e)
         return False
@@ -1989,7 +2027,7 @@ def answer_question(question: str, asked_by_voice: bool = False) -> bool:
     st.session_state.chat_history += [
         {"id": uuid.uuid4().hex, "role": "user", "content": question,
          "time": now.strftime("%H:%M"), "date": now.strftime("%d %b %Y"), "voice": asked_by_voice},
-        {"id": answer_id, "role": "assistant", "content": answer, "audio": audio,
+        {"id": answer_id, "role": "assistant", "content": answer, "audio": audio, "basis": basis,
          "time": now.strftime("%H:%M"), "date": now.strftime("%d %b %Y"), "lang": selected_language},
     ]
     st.session_state.play = {"id": answer_id, "via_recorder": asked_by_voice} if audio else None
@@ -2010,6 +2048,9 @@ def message_bubble(msg: dict, autoplay: bool = False):
         if msg["role"] == "assistant":
             if msg.get("audio"):
                 st.audio(msg["audio"], format="audio/mp3", autoplay=autoplay)
+            if msg.get("basis"):
+                with st.expander("How iRaaya worked this out"):
+                    st.markdown("\n".join(f"- {escape_html(l)}" for l in msg["basis"].splitlines() if l.strip()))
             copy_button(msg["content"], key=f"copy_{msg.get('id', id(msg))}")
 
 

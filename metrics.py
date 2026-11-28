@@ -279,3 +279,115 @@ def by_weekday(df: pd.DataFrame) -> pd.Series:
     avg = daily.groupby(daily.index.dayofweek).mean()
     names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     return pd.Series({names[i]: avg[i] for i in avg.index})
+
+
+# ---------- "Why?" — which period a question means, and what made the difference ----------
+import re as _re
+
+_WINDOWS = [   # (pattern, kind, offset) — checked in this order
+    (r"\b(yesterday|kal)\b|कल", "day", 1),
+    (r"\b(today|aaj|aj)\b|आज", "day", 0),
+    (r"\b(last|previous|pichle|pichhle)\s+(week|hafte|hafta)\b|पिछले\s*(हफ्ते|हफ़्ते|सप्ताह)", "week", 1),
+    (r"\b(this|is)\s+(week|hafte|hafta)\b|इस\s*(हफ्ते|हफ़्ते|सप्ताह)", "week", 0),
+    (r"\b(last|previous|pichle|pichhle)\s+(month|mahine|mahina)\b|पिछले\s*महीने", "month", 1),
+    (r"\b(this|is)\s+(month|mahine|mahina)\b|इस\s*महीने", "month", 0),
+]
+_WHY = r"\b(why|kyun|kyon|kyu|reason|wajah|low|high|drop|down|kam|zyada|jyada)\b|क्यों|कम|ज़्यादा|ज्यादा"
+
+
+def time_window(question: str, today, df: pd.DataFrame):
+    """The period a question is about ("aaj", "last week", "is mahine"...),
+    moved to the latest sales in the file when that period has none.
+    A plain "why are sales low?" means the latest day. None if no period."""
+    q = question.lower()
+    daily = df.groupby(df.Date.dt.normalize()).Total_Revenue.sum()
+    today = pd.Timestamp(today).normalize()
+    latest = daily.index.max()
+    hit = next(((kind, off) for pat, kind, off in _WINDOWS if _re.search(pat, q)), None)
+    if hit is None:
+        if not _re.search(_WHY, q):
+            return None
+        hit = ("day", 0)
+    kind, off = hit
+    note = ""
+    if kind == "day":
+        day = today - pd.Timedelta(days=off)
+        if day not in daily.index:
+            note = (f"There are no sales recorded for {day:%a %d %b %Y}, so this uses the latest day "
+                    f"in the data, {latest:%a %d %b %Y}.")
+            day = latest
+        return {"kind": "day", "start": day, "end": day, "label": f"{day:%A %d %B %Y}", "note": note}
+    if kind == "week":
+        start = today - pd.Timedelta(days=today.dayofweek + 7 * off)
+        end = min(start + pd.Timedelta(days=6), today)
+    else:
+        first = (today.replace(day=1) - pd.DateOffset(months=off)).normalize()
+        start, end = first, min(first + pd.offsets.MonthEnd(0), today)
+    if not ((daily.index >= start) & (daily.index <= end)).any():
+        note = (f"There are no sales recorded for {start:%d %b} – {end:%d %b %Y}, so this uses the "
+                f"latest {('week' if kind == 'week' else 'month')} in the data instead.")
+        end = latest
+        start = (latest - pd.Timedelta(days=latest.dayofweek)) if kind == "week" else latest.replace(day=1)
+    return {"kind": kind, "start": start, "end": end,
+            "label": f"{start:%d %b} – {end:%d %b %Y}", "note": note}
+
+
+def _drivers(now: pd.DataFrame, base: pd.DataFrame, col: str, n_base: float, fmt) -> list:
+    """Biggest differences per product/place: now vs the usual (base / n_base)."""
+    if col not in now.columns or now[col].nunique() < 2 and base[col].nunique() < 2:
+        return []
+    a = now.groupby(col).Total_Revenue.sum()
+    b = base.groupby(col).Total_Revenue.sum() / max(n_base, 1)
+    diff = (a.reindex(a.index.union(b.index), fill_value=0) - b.reindex(a.index.union(b.index), fill_value=0))
+    out = []
+    for key in diff.abs().sort_values(ascending=False).index[:4]:
+        d = float(diff[key])
+        if abs(d) < 0.5:
+            continue
+        out.append(f"{key}: {fmt(float(a.get(key, 0)))} vs usual {fmt(float(b.get(key, 0)))} "
+                   f"({'+' if d >= 0 else '−'}{fmt(abs(d))})")
+    return out
+
+
+def why_analysis(df: pd.DataFrame, window: dict, fmt=lambda v: f"{v:,.0f}", all_label: str = "All") -> str:
+    """Plain facts about one period compared with what is usual, and what
+    made the difference — for the AI to answer "why?" from, and to show the
+    owner under the answer."""
+    start, end = window["start"], window["end"] + pd.Timedelta(days=1)
+    now = df[(df.Date >= start) & (df.Date < end)]
+    lines = [f"PERIOD ASKED ABOUT: {window['label']}"]
+    if window.get("note"):
+        lines.append("NOTE: " + window["note"])
+    if window["kind"] == "day":
+        day = window["start"]
+        hist = df[(df.Date < day) & (df.Date >= day - pd.Timedelta(weeks=8)) & (df.Date.dt.dayofweek == day.dayofweek)]
+        n = hist.Date.dt.normalize().nunique()
+        compare = f"a usual {day:%A} (average of the {n} {day:%A}s with sales in the 8 weeks before)"
+    else:
+        length = end - start
+        hist = df[(df.Date >= start - length) & (df.Date < start)]
+        n = 1
+        compare = f"the same length of time just before ({(start - length):%d %b} – {(start - pd.Timedelta(days=1)):%d %b %Y})"
+    total = float(now.Total_Revenue.sum())
+    lines.append(f"Sales: {fmt(total)} from {len(now)} sales")
+    if hist.empty or n == 0:
+        lines.append(f"COMPARED WITH: nothing — there is not enough earlier data to say what is usual.")
+        return "\n".join(lines)
+    usual = float(hist.Total_Revenue.sum()) / n
+    count_usual = len(hist) / n
+    pct = (total - usual) / usual * 100 if usual else 0
+    lines.append(f"COMPARED WITH {compare}: usual sales {fmt(usual)} from about {count_usual:.0f} sales "
+                 f"→ {'higher' if pct >= 0 else 'lower'} by {abs(pct):.0f}%")
+    if len(now) and count_usual:
+        avg_now, avg_usual = total / len(now), usual / count_usual
+        lines.append(f"Number of sales: {len(now)} vs usual {count_usual:.0f}; average sale "
+                     f"{fmt(avg_now)} vs usual {fmt(avg_usual)}")
+    for col, word in (("Product", "products"), ("Region", "places")):
+        if col in df.columns and set(df[col].unique()) != {all_label}:
+            d = _drivers(now, hist, col, n, fmt)
+            if d:
+                lines.append(f"BIGGEST DIFFERENCES BY {word.upper()}: " + "; ".join(d))
+    missing = [w for c, w in (("Units_Sold", "units sold"), ("Region", "places")) if c not in df.columns]
+    lines.append("NOT IN THE DATA (so iRaaya cannot see it): stock levels, weather, price changes, staff, "
+                 "local events" + (", " + ", ".join(missing) if missing else ""))
+    return "\n".join(lines)

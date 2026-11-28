@@ -52,6 +52,9 @@ in any language.
 - "Explain this chart" under every chart, with read-aloud; save any chart as a picture
 - Example questions that use your own products and places
 - Answers from your real data, including individual records ("What happened on 15 April?")
+- "Why?" questions ("Aaj meri sale kam kyun hui?", "Why were sales low last week?") compare that day
+  or period with what's usual and name the products and places that made the difference;
+  every answer and every daily recommendation shows how iRaaya worked it out
 - Voice: free or premium voice, speed, preview, voice cloning with privacy protections
 - Chat: timestamps, voice on every answer, copy buttons, save as text or PDF
 - Ask questions about any PDF or Word document (with page numbers)
@@ -123,6 +126,6 @@ after a few weeks without visits.)
    ```
 
 ## Tests
-Run `python tests/test_app_v1.py`, `python tests/test_app_v1b.py`, `python tests/test_summary.py`
-and `python tests/test_records.py`
+Run `python tests/test_app_v1.py`, `python tests/test_app_v1b.py`, `python tests/test_summary.py`,
+`python tests/test_records.py` and `python tests/test_why.py`
 (they need GROQ_API_KEY in .env, as some checks ask the AI).
