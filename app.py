@@ -198,7 +198,26 @@ div[data-testid="stChatMessage"]:has(div[data-testid="stChatMessageAvatarUser"])
 .welcome h1 [data-testid="stHeaderActionElements"] { display: none; }
 .welcome .tagline { font-size: 1.25rem; font-weight: 700; color: var(--acc-text); margin: 0; }
 .welcome .lede { font-size: 1.02rem; color: var(--muted); max-width: 46ch; margin: 12px auto 0; line-height: 1.55; }
-.tryask { position: relative; margin: 20px auto 6px; max-width: 560px; background: var(--navy); color: #fff;
+.st-key-hero_try:hover .tryask { transform: translateY(-2px); }
+.tryask .bubble { width: 52px; height: 52px; font-size: 1.5rem; box-shadow: 0 0 0 8px color-mix(in srgb, var(--acc) 24%, transparent); }
+.trust { text-align: center; font-size: .88rem; color: var(--muted); margin: 10px auto 0; max-width: 60ch; }
+.trust b { color: var(--ink); }
+.demo { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; gap: 10px; align-items: center; margin-top: 6px; }
+.demo .step { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; height: 100%; }
+.demo .step h5 { margin: 0 0 8px; padding: 0; font-size: .85rem; color: var(--muted); font-weight: 700; }
+.demo .arrow { font-size: 1.4rem; color: var(--acc-text); font-weight: 800; }
+.paper { background: #FFFBEA; border-radius: 8px; padding: 8px 10px; transform: rotate(-1.5deg);
+  font-family: "Bradley Hand", "Segoe Print", "Comic Sans MS", cursive; color: #3A2A10; font-size: .9rem; line-height: 1.7;
+  background-image: repeating-linear-gradient(transparent 0 23px, #E8DDB5 23px 24px); }
+.mini { width: 100%; border-collapse: collapse; font-size: .78rem; color: var(--ink); }
+.mini td { padding: 3px 4px; border-bottom: 1px solid var(--line); }
+.mini td:last-child { text-align: right; font-weight: 700; }
+.bars { display: flex; align-items: flex-end; gap: 8px; height: 74px; padding-top: 4px; }
+.bars i { flex: 1; border-radius: 5px 5px 0 0; background: var(--navy); }
+.bars i:last-child { background: var(--acc); }
+.bars-l { display: flex; gap: 8px; font-size: .7rem; color: var(--muted); } .bars-l span { flex: 1; text-align: center; }
+@media (max-width: 640px) { .demo { grid-template-columns: 1fr; } .demo .arrow { transform: rotate(90deg); text-align: center; } }
+.tryask { position: relative; transition: transform .12s ease; margin: 20px auto 6px; max-width: 560px; background: var(--navy); color: #fff;
   border-radius: 999px; padding: 12px 12px 12px 24px; display: flex; align-items: center; gap: 14px; text-align: left; }
 .tryask .lbl { font-size: .7rem; letter-spacing: .08em; color: var(--ontop); font-weight: 700; }
 .tryask .qs { position: relative; height: 1.5em; flex: 1; }
@@ -217,11 +236,11 @@ div[data-testid="stChatMessage"]:has(div[data-testid="stChatMessageAvatarUser"])
 .snap .file { font-size: .8rem; color: var(--muted); margin-top: 4px; }
 .up { color: var(--up); } .down { color: var(--down); }
 /* Big clickable cards: the picture is HTML, a see-through button on top does the click */
-.st-key-hero_ask, .st-key-card_business, .st-key-card_summary { position: relative; }
-.st-key-go_ask, .st-key-go_business, .st-key-go_summary { position: absolute; inset: 0; z-index: 3; margin: 0 !important;
+.st-key-hero_ask, .st-key-card_business, .st-key-card_summary, .st-key-hero_try { position: relative; }
+.st-key-go_ask, .st-key-go_business, .st-key-go_summary, .st-key-go_try { position: absolute; inset: 0; z-index: 3; margin: 0 !important;
   width: 100% !important; height: 100% !important; }
-.st-key-go_ask div, .st-key-go_business div, .st-key-go_summary div { width: 100% !important; height: 100% !important; }
-.st-key-go_ask button, .st-key-go_business button, .st-key-go_summary button {
+.st-key-go_ask div, .st-key-go_business div, .st-key-go_summary div, .st-key-go_try div { width: 100% !important; height: 100% !important; }
+.st-key-go_ask button, .st-key-go_business button, .st-key-go_summary button, .st-key-go_try button {
   width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .hero-card { background: var(--navy); color: #fff; border-radius: 20px; padding: 22px 22px 22px 26px; display: flex;
   align-items: center; justify-content: space-between; gap: 14px; position: relative; overflow: hidden;
@@ -338,6 +357,7 @@ SETTING_DEFAULTS = {
     "company": "",
     "target": 0.0,           # monthly sales target (0 = none)
     "country": "",           # for festivals ("" = work it out from the currency)
+    "guide_seen": False,     # the 3-step welcome guide was shown
 }
 DATE_ORDERS = {"Day/Month (most of the world)": "day-first", "Month/Day (USA)": "month-first"}
 
@@ -1168,19 +1188,87 @@ def new_file_box():
                 st.rerun()
 
 
+TRUST_LINE = ("🔒 <b>Your sales stay in your own browser, on your own device.</b> To answer a question, "
+              "iRaaya sends a summary to its AI service. Your data is never sold or shown to anyone else.")
+GUIDE = [
+    ("👋 Welcome to iRaaya", "iRaaya is your business voice. It reads your sales and explains them in plain words, "
+                            "in your language — no spreadsheets or charts to learn."),
+    ("🎤 Ask anything", "Tap the microphone and ask, like “Which product sold most last month?”. "
+                       "iRaaya answers out loud. You can try it right now with a sample shop."),
+    ("✍️ Add your sales", "Upload a file from Excel or your billing software — or just say, type or photograph "
+                         "your sales on the Record page. Every morning iRaaya tells you what to do today."),
+]
+
+
+def try_now():
+    """Tap-the-mic callback: open Ask iRaaya straight away with the sample shop."""
+    load_sample()
+    st.session_state.trying = True
+    st.session_state.guide_seen = True
+    st.session_state.main_tab = ASK
+
+
+def guide_step(step: int):
+    if step >= len(GUIDE):
+        st.session_state.guide_seen = True
+    st.session_state.guide_step = step
+
+
+def welcome_guide():
+    """A 3-step welcome, shown once to new visitors."""
+    step = min(st.session_state.get("guide_step", 0), len(GUIDE) - 1)
+    title, text = GUIDE[step]
+    with st.container(border=True, key="guide"):
+        st.markdown(f"**{title}**  ·  <span style='color:var(--muted)'>step {step + 1} of {len(GUIDE)}</span>",
+                    unsafe_allow_html=True)
+        st.markdown(text)
+        with st.container(horizontal=True):
+            if step < len(GUIDE) - 1:
+                st.button("Next", type="primary", on_click=guide_step, args=(step + 1,), key="guide_next")
+            else:
+                st.button("Try it now", type="primary", icon=":material/mic:", on_click=try_now, key="guide_try")
+            st.button("Skip", type="tertiary", on_click=guide_step, args=(len(GUIDE),), key="guide_skip")
+
+
+def photo_demo():
+    st.markdown("#### See it work: a notebook photo becomes your sales")
+    st.markdown(
+        '<div class="demo">'
+        '<div class="step"><h5>1 · Take a photo</h5><div class="paper">'
+        '22/6 Floor Cleaner ×4 — 600 UPI<br>22/6 Dishwash ×2 — 180 cash<br>23/6 Hand Wash ×5 — 600 UPI</div></div>'
+        '<div class="arrow">→</div>'
+        '<div class="step"><h5>2 · iRaaya reads it</h5><table class="mini">'
+        '<tr><td>Floor Cleaner</td><td>600</td></tr><tr><td>Dishwash</td><td>180</td></tr>'
+        '<tr><td>Hand Wash</td><td>600</td></tr></table>'
+        '<div style="font-size:.72rem;color:var(--muted);margin-top:6px">✅ You check it, then save</div></div>'
+        '<div class="arrow">→</div>'
+        '<div class="step"><h5>3 · Your business, explained</h5><div class="bars">'
+        '<i style="height:45%"></i><i style="height:60%"></i><i style="height:52%"></i><i style="height:88%"></i></div>'
+        '<div class="bars-l"><span>Mon</span><span>Tue</span><span>Wed</span><span>Today</span></div></div>'
+        '</div>', unsafe_allow_html=True)
+    st.caption("Works with handwritten notebook pages, bill books and printed receipts — on the ✍️ Record page.")
+
+
 def home():
     top_bar()
     if st.session_state.data_key is None and FULL_DF is None:
+        if not st.session_state.guide_seen:
+            welcome_guide()
         questions = "".join(f"<span>“{escape_html(q)}”</span>" for q in TRY_ASKING)
         st.markdown(
             f'<div class="welcome">{LOGO_SVG}<h1>iRaaya</h1><p class="tagline">Your business voice</p>'
-            '<p class="lede">Add your sales file, then ask anything by voice or text, in any language. '
-            'iRaaya answers with numbers, charts and plain words.</p>'
-            f'<div class="tryask"><div style="flex:1;min-width:0"><div class="lbl">TRY ASKING</div>'
-            f'<div class="qs">{questions}</div></div><div class="bubble">💬</div></div></div>',
-            unsafe_allow_html=True)
+            '<p class="lede">Ask about your sales by voice or text, in any language. '
+            'iRaaya answers with numbers, charts and plain words.</p></div>', unsafe_allow_html=True)
+        with st.container(key="hero_try"):
+            st.markdown(
+                f'<div class="tryask"><div style="flex:1;min-width:0"><div class="lbl">TAP TO TRY IT NOW · NO FILE NEEDED</div>'
+                f'<div class="qs">{questions}</div></div><div class="bubble">🎤</div></div>', unsafe_allow_html=True)
+            st.button("Try iRaaya now", key="go_try", on_click=try_now)
+        st.markdown(f'<p class="trust">{TRUST_LINE}</p>', unsafe_allow_html=True)
         st.write("")
+        st.markdown("#### Use your own sales")
         start_options()
+        photo_demo()
         return
     snapshot()
     doc = FULL_DF is None
@@ -1935,6 +2023,10 @@ if tab2.open:
                        "Reset the filters in the sidebar.")
         else:
             st.subheader(f"Ask iRaaya in {selected_language}")
+            if st.session_state.get("trying") and st.session_state.data_name == "Sample data":
+                st.info("👋 You're trying iRaaya with a **sample cleaning-products shop**. Tap the big button "
+                        "below and ask, e.g. *“Which product sold most?”* — or tap a question. "
+                        "When you're ready, add your own sales on 🏠 Home.")
             st.caption(f"🔊 {SPEAK_MODES[speak_mode]} · {voice_name_shown} · {speed} speed")
             if is_document():
                 with st.expander("📄 How iRaaya sees your pages"):

@@ -12,7 +12,6 @@ What it does and does not do:
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from sklearn.linear_model import LinearRegression
 
 from formatting import fmt_money, plotly_separators
 
@@ -45,6 +44,7 @@ def forecast_revenue(
     X = X_all[is_normal.values]
     y = fit_data.Revenue.values
 
+    from sklearn.linear_model import LinearRegression   # loaded only when a forecast is made (slow to import)
     model = LinearRegression()
     model.fit(X, y)
 
