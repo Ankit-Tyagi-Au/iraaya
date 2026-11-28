@@ -94,7 +94,7 @@ from voice import (
     transcribe_audio_file,
 )
 
-VERSION = "1.0"
+VERSION = "1.2"
 APP_DIR = Path(__file__).resolve().parent
 LOGO = APP_DIR / "assets" / "logo.png"
 LOGO_SVG = (APP_DIR / "assets" / "logo.svg").read_text()
@@ -1555,7 +1555,8 @@ def business_page():
         spent = expenses_between(EXPENSES, start, end)
         spent_before = expenses_between(EXPENSES, ps, pe) if not prev.empty else None
         profit = c["total"] - spent
-        profit_before = (prev.Total_Revenue.sum() - spent_before) if spent_before is not None else None
+        # Only compare profit when costs were recorded for the time before too
+        profit_before = (prev.Total_Revenue.sum() - spent_before) if spent_before else None
         r3 = st.columns(4)
         r3[0].metric("💸 Expenses", money(spent),
                      metric_delta(((spent - spent_before) / spent_before * 100) if spent_before else None),
@@ -1639,7 +1640,7 @@ def sale_columns():
         "quantity": st.column_config.NumberColumn("Qty", min_value=0, format="%g"),
         "amount": st.column_config.NumberColumn(money_label, min_value=0, required=True, format="localized"),
         "payment": st.column_config.SelectboxColumn("Payment", options=["Cash", "UPI", "Card", "Credit",
-                                                                         "Bank transfer", "Not given"]),
+                                                                         "Bank transfer", "Cheque", "Not given"]),
         "place": st.column_config.TextColumn("Place / branch"),
         "customer": st.column_config.TextColumn("Customer"),
     }
@@ -2391,7 +2392,7 @@ if tab4.open:
         st.subheader("ℹ️ About iRaaya")
         st.markdown(
             f"**iRaaya** version {VERSION} — your business, explained simply, in any language.  \n"
-            "Built by **Riverrax** · [riverrax.com](https://riverrax.com) — launching 23 October 2026.  \n"
+            "Built by **Riverrax** · [riverrax.com](https://riverrax.com)  \n"
             "Named after Iraaya 🌸 — because every business deserves to be understood clearly, "
             "in any language."
         )

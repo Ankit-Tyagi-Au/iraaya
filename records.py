@@ -40,6 +40,20 @@ def _tidy(name) -> str:
     return text.title() if text == text.lower() else text
 
 
+PAYMENTS = {"upi": "UPI", "gpay": "UPI", "google pay": "UPI", "phonepe": "UPI", "paytm": "UPI",
+            "cash": "Cash", "nakad": "Cash", "card": "Card", "debit card": "Card", "credit card": "Card",
+            "credit": "Credit", "udhaar": "Credit", "udhar": "Credit", "bank": "Bank transfer",
+            "bank transfer": "Bank transfer", "transfer": "Bank transfer", "cheque": "Cheque", "check": "Cheque"}
+
+
+def _payment(value) -> str:
+    """'upi' / 'GPay' / 'udhaar' -> one of the payment names the Record page offers."""
+    text = " ".join(str(value or "").lower().split())
+    if not text or text == "none":
+        return ""
+    return PAYMENTS.get(text, "Not given")
+
+
 def clean_sales(rows: list, default_date: date, source: str) -> list:
     """Keep rows that have an amount; tidy text, numbers and dates."""
     out = []
@@ -54,7 +68,7 @@ def clean_sales(rows: list, default_date: date, source: str) -> list:
             "product": _tidy(r.get("product")) or ALL,
             "quantity": qty if qty and qty > 0 else None,
             "amount": round(amount, 2),
-            "payment": str(r.get("payment") or "").strip().title()[:30],
+            "payment": _payment(r.get("payment")),
             "place": str(r.get("place") or "").strip()[:60],
             "customer": str(r.get("customer") or "").strip()[:60],
             "source": source,
@@ -104,6 +118,10 @@ def combine(file_df: pd.DataFrame, entries: list) -> pd.DataFrame:
         return file_df
     if file_df is None:
         return recorded.sort_values("Date").reset_index(drop=True)
+    for col in ("Product", "Region"):
+        if (file_df[col] != ALL).any():
+            # The file has real places/products: an unnamed recorded one isn't "All"
+            recorded[col] = recorded[col].replace(ALL, "Not given")
     both = pd.concat([file_df, recorded], ignore_index=True, sort=False)
     for col in ("Product", "Region"):
         both[col] = both[col].fillna(ALL)
